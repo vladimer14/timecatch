@@ -1,0 +1,290 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#1e5b2e">
+<title>Employee Time Attendance</title>
+<style>
+*{box-sizing:border-box;font-family:system-ui,sans-serif}
+body{margin:0;background:#f2f5f2;color:#1d2b1d}
+header{background:#1e5b2e;color:#fff;padding:14px;text-align:center;font-weight:600}
+nav{display:flex;gap:6px;padding:8px;background:#fff;position:sticky;top:0;z-index:5;box-shadow:0 1px 3px #0001}
+main{padding:14px;max-width:520px;margin:auto}
+.card{background:#fff;border-radius:12px;padding:16px;margin-bottom:14px;box-shadow:0 1px 4px #0002}
+h3{margin:0 0 8px}
+input{width:100%;padding:12px;margin:6px 0;border:1px solid #bbb;border-radius:8px;font-size:16px}
+button{padding:12px;border:0;border-radius:8px;background:#1e5b2e;color:#fff;font-size:16px;width:100%;margin-top:6px}
+button.alt{background:#c9a227;color:#000}
+button.gray{background:#666}
+button.off{background:#9aa39a}
+nav button{flex:1;margin:0;font-size:14px;padding:10px;width:auto}
+button.small{padding:4px 8px;width:auto;font-size:13px;margin:0}
+.row{display:flex;gap:8px}
+.row button{flex:1;margin-top:0}
+.clock{font-size:36px;text-align:center;font-weight:700}
+.date{text-align:center;color:#555;font-size:14px}
+.msg{padding:10px;border-radius:8px;text-align:center;margin-top:8px;font-weight:600}
+.ok{background:#d9f2df;color:#135c25}
+.err{background:#fbe0e0;color:#8a1111}
+table{width:100%;border-collapse:collapse;font-size:14px}
+th,td{border-bottom:1px solid #eee;padding:6px;text-align:left}
+.hidden{display:none!important}
+.scroll{overflow-x:auto}
+</style>
+</head>
+<body>
+<header>Employee Time Attendance</header>
+<nav>
+  <button onclick="show('kiosk')">Time In/Out</button>
+  <button class="alt" onclick="show('register')">Employees</button>
+  <button class="gray" onclick="show('records')">Records</button>
+</nav>
+
+<main>
+  <section id="kiosk">
+    <div class="card">
+      <div class="clock" id="clock"></div>
+      <div class="date" id="dateText"></div>
+    </div>
+    <div class="card">
+      <h3>Record Attendance</h3>
+      <div class="row">
+        <button id="bIn" onclick="setMode('IN')">TIME IN</button>
+        <button id="bOut" class="off" onclick="setMode('OUT')">TIME OUT</button>
+      </div>
+      <input id="empId" placeholder="Employee ID" inputmode="numeric" autocomplete="off" style="margin-top:10px">
+      <button id="recBtn" onclick="timeLog()">Record Time In</button>
+      <div id="kioskMsg"></div>
+      <div class="date" id="sched" style="margin-top:10px"></div>
+    </div>
+    <div class="card">
+      <h3>Today's Logs</h3>
+      <div id="todayLogs" class="scroll">Enter an ID to see today's logs.</div>
+    </div>
+  </section>
+
+  <section id="register" class="hidden">
+    <div class="card">
+      <h3>Register Employee</h3>
+      <input id="regId" placeholder="Employee ID" inputmode="numeric" autocomplete="off">
+      <input id="regName" placeholder="Full name" autocomplete="off">
+      <input id="regDept" placeholder="Department" autocomplete="off">
+      <button onclick="saveEmployee()">Save Employee</button>
+      <div id="regMsg"></div>
+    </div>
+    <div class="card">
+      <h3>Employees</h3>
+      <div id="empList" class="scroll"></div>
+    </div>
+  </section>
+
+  <section id="records" class="hidden">
+    <div class="card">
+      <h3>Attendance Records</h3>
+      <input id="filterDate" type="date">
+      <button onclick="loadRecords()">Show</button>
+      <button class="gray" onclick="exportCSV()">Export CSV</button>
+      <div id="recordList" class="scroll" style="margin-top:10px"></div>
+    </div>
+    <div class="card">
+      <h3>Backup</h3>
+      <button class="gray" onclick="exportBackup()">Download Backup (JSON)</button>
+      <input type="file" id="restoreFile" accept="application/json" class="hidden" onchange="restoreBackup(event)">
+      <button class="gray" onclick="$('restoreFile').click()">Restore from Backup</button>
+      <div id="backupMsg"></div>
+    </div>
+  </section>
+</main>
+
+<script>
+/* ===== Time windows (minutes after midnight, inclusive) ===== */
+const WINDOWS = [
+  { slot: 'IN AM',  type: 'IN',  start: 8 * 60,       end: 8 * 60 + 15,  label: '8:00-8:15 AM' },
+  { slot: 'OUT AM', type: 'OUT', start: 11 * 60,      end: 11 * 60 + 30, label: '11:00-11:30 AM' },
+  { slot: 'IN PM',  type: 'IN',  start: 12 * 60,      end: 12 * 60 + 15, label: '12:00-12:15 PM' },
+  { slot: 'OUT PM', type: 'OUT', start: 16 * 60,      end: 16 * 60 + 30, label: '4:00-4:30 PM' }
+];
+
+/* ===== Database (IndexedDB, stored on this device) ===== */
+const DBP = new Promise((resolve, reject) => {
+  const r = indexedDB.open('attendanceDB', 1);
+  r.onupgradeneeded = () => {
+    r.result.createObjectStore('employees', { keyPath: 'id' });
+    r.result.createObjectStore('logs', { keyPath: 'key' });
+  };
+  r.onsuccess = () => resolve(r.result);
+  r.onerror = () => reject(r.error);
+});
+const req = r => new Promise((res, rej) => { r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+async function store(name, mode) { return (await DBP).transaction(name, mode).objectStore(name); }
+const dbGet = async (s, k) => req((await store(s, 'readonly')).get(k));
+const dbAll = async s => req((await store(s, 'readonly')).getAll());
+const dbPut = async (s, v) => req((await store(s, 'readwrite')).put(v));
+const dbDel = async (s, k) => req((await store(s, 'readwrite')).delete(k));
+
+/* ===== Helpers ===== */
+const SLOTS = ['IN AM', 'OUT AM', 'IN PM', 'OUT PM'];
+const $ = id => document.getElementById(id);
+const today = () => {
+  const n = new Date();
+  return `${n.getFullYear()}-${String(n.getMonth() + 1).padStart(2, '0')}-${String(n.getDate()).padStart(2, '0')}`;
+};
+const nowMin = () => { const n = new Date(); return n.getHours() * 60 + n.getMinutes(); };
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const typeText = t => t === 'IN' ? 'time in' : 'time out';
+function say(text) {
+  if (!('speechSynthesis' in window)) return;
+  speechSynthesis.cancel();
+  speechSynthesis.speak(new SpeechSynthesisUtterance(text));
+}
+function alertMsg(id, text, ok, voice) {
+  $(id).innerHTML = `<div class="msg ${ok ? 'ok' : 'err'}">${text}</div>`;
+  say(voice || text);
+}
+function show(sec) {
+  ['kiosk', 'register', 'records'].forEach(s => $(s).classList.toggle('hidden', s !== sec));
+  if (sec === 'register') renderEmployees();
+  if (sec === 'records') loadRecords();
+}
+function tick() {
+  const n = new Date();
+  $('clock').textContent = n.toLocaleTimeString();
+  $('dateText').textContent = n.toLocaleDateString(undefined, { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' });
+}
+setInterval(tick, 1000); tick();
+$('filterDate').value = today();
+$('sched').innerHTML = WINDOWS.map(w => `${w.type === 'IN' ? 'Time in' : 'Time out'} ${w.slot.split(' ')[1]}: ${w.label}`).join('<br>');
+
+/* ===== IN / OUT selection ===== */
+let mode = 'IN';
+function setMode(m) {
+  mode = m;
+  $('bIn').classList.toggle('off', m !== 'IN');
+  $('bOut').classList.toggle('off', m !== 'OUT');
+  $('recBtn').textContent = m === 'IN' ? 'Record Time In' : 'Record Time Out';
+  $('kioskMsg').innerHTML = '';
+}
+setMode('IN');
+
+/* ===== Time in / out with error trapping ===== */
+const activeWindow = type => {
+  const m = nowMin();
+  return WINDOWS.find(w => w.type === type && m >= w.start && m <= w.end);
+};
+async function timeLog() {
+  const id = $('empId').value.trim();
+  if (!id) return alertMsg('kioskMsg', 'Enter an Employee ID.', false, 'Enter an employee ID.');
+
+  const emp = await dbGet('employees', id);
+  if (!emp) return alertMsg('kioskMsg', 'Account Not Found', false, 'Account not found.');
+
+  const w = activeWindow(mode);
+  if (!w) {
+    const other = activeWindow(mode === 'IN' ? 'OUT' : 'IN');
+    if (other) {
+      const t = `It is ${typeText(other.type)} time. Select ${typeText(other.type)} instead.`;
+      return alertMsg('kioskMsg', t, false, t);
+    }
+    const allowed = WINDOWS.filter(x => x.type === mode).map(x => x.label).join(' or ');
+    const t = `Outside ${typeText(mode)} hours. Allowed: ${allowed}.`;
+    return alertMsg('kioskMsg', t, false, `Outside ${typeText(mode)} hours.`);
+  }
+
+  const d = today();
+  const key = `${id}|${d}|${w.slot}`;
+  if (await dbGet('logs', key)) {
+    const t = `Already ${typeText(mode)}`;
+    return alertMsg('kioskMsg', `${t}: ${esc(emp.name)} (${w.slot})`, false, t);
+  }
+
+  const now = new Date().toLocaleTimeString();
+  await dbPut('logs', { key, empId: id, name: emp.name, date: d, slot: w.slot, time: now });
+  const t = `${emp.name}, ${typeText(mode)} recorded at ${now}. Thank you.`;
+  alertMsg('kioskMsg', `${esc(emp.name)}: ${w.slot} recorded at ${now}`, true, t);
+  $('empId').value = '';
+  renderToday(id);
+}
+async function renderToday(id) {
+  const d = today();
+  const rows = [];
+  for (const s of SLOTS) {
+    const l = await dbGet('logs', `${id}|${d}|${s}`);
+    rows.push(`<tr><td>${s}</td><td>${l ? esc(l.time) : '--'}</td></tr>`);
+  }
+  $('todayLogs').innerHTML = `<table><tr><th>Slot</th><th>Time</th></tr>${rows.join('')}</table>`;
+}
+$('empId').addEventListener('input', e => {
+  const v = e.target.value.trim();
+  if (v) renderToday(v); else $('todayLogs').textContent = "Enter an ID to see today's logs.";
+});
+
+/* ===== Employees ===== */
+async function saveEmployee() {
+  const id = $('regId').value.trim();
+  const name = $('regName').value.trim();
+  const dept = $('regDept').value.trim();
+  if (!id || !name) return alertMsg('regMsg', 'ID and name are required.', false);
+  if (await dbGet('employees', id)) return alertMsg('regMsg', 'That ID already exists.', false);
+  await dbPut('employees', { id, name, dept, created: new Date().toISOString() });
+  alertMsg('regMsg', `Saved ${esc(name)}.`, true, `Saved ${name}.`);
+  ['regId', 'regName', 'regDept'].forEach(x => $(x).value = '');
+  renderEmployees();
+}
+async function renderEmployees() {
+  const list = (await dbAll('employees')).sort((a, b) => a.id.localeCompare(b.id, undefined, { numeric: true }));
+  if (!list.length) { $('empList').textContent = 'No employees yet.'; return; }
+  $('empList').innerHTML = `<table><tr><th>ID</th><th>Name</th><th>Dept</th><th></th></tr>` +
+    list.map(e => `<tr><td>${esc(e.id)}</td><td>${esc(e.name)}</td><td>${esc(e.dept)}</td>
+      <td><button class="gray small" onclick="removeEmployee('${esc(e.id)}')">Delete</button></td></tr>`).join('') + `</table>`;
+}
+async function removeEmployee(id) {
+  if (!confirm('Delete employee ' + id + '?')) return;
+  await dbDel('employees', id);
+  renderEmployees();
+}
+
+/* ===== Records, CSV, backup ===== */
+async function loadRecords() {
+  const d = $('filterDate').value || today();
+  const logs = (await dbAll('logs')).filter(l => l.date === d)
+    .sort((a, b) => a.empId.localeCompare(b.empId) || SLOTS.indexOf(a.slot) - SLOTS.indexOf(b.slot));
+  if (!logs.length) { $('recordList').textContent = 'No records for this date.'; return; }
+  $('recordList').innerHTML = `<table><tr><th>ID</th><th>Name</th><th>Slot</th><th>Time</th></tr>` +
+    logs.map(l => `<tr><td>${esc(l.empId)}</td><td>${esc(l.name)}</td><td>${l.slot}</td><td>${esc(l.time)}</td></tr>`).join('') + `</table>`;
+}
+function download(name, content, type) {
+  const url = URL.createObjectURL(new Blob([content], { type }));
+  Object.assign(document.createElement('a'), { href: url, download: name }).click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+async function exportCSV() {
+  const d = $('filterDate').value || today();
+  const logs = (await dbAll('logs')).filter(l => l.date === d);
+  const lines = ['ID,Name,Date,Slot,Time', ...logs.map(l => [l.empId, l.name, l.date, l.slot, l.time]
+    .map(v => `"${String(v).replace(/"/g, '""')}"`).join(','))];
+  download(`attendance-${d}.csv`, lines.join('\n'), 'text/csv');
+}
+async function exportBackup() {
+  const data = { employees: await dbAll('employees'), logs: await dbAll('logs'), exported: new Date().toISOString() };
+  download(`attendance-backup-${today()}.json`, JSON.stringify(data, null, 2), 'application/json');
+  alertMsg('backupMsg', 'Backup downloaded.', true);
+}
+async function restoreBackup(e) {
+  const file = e.target.files[0];
+  if (!file || !confirm('Restore will add the records from this backup. Continue?')) return;
+  try {
+    const data = JSON.parse(await file.text());
+    const tx = (await DBP).transaction(['employees', 'logs'], 'readwrite');
+    (data.employees || []).forEach(v => tx.objectStore('employees').put(v));
+    (data.logs || []).forEach(v => tx.objectStore('logs').put(v));
+    await new Promise((res, rej) => { tx.oncomplete = res; tx.onerror = () => rej(tx.error); });
+    alertMsg('backupMsg', 'Restore complete.', true);
+  } catch (err) {
+    alertMsg('backupMsg', 'Invalid backup file.', false);
+  }
+  e.target.value = '';
+}
+</script>
+</body>
+</html>
